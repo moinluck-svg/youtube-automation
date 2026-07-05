@@ -157,21 +157,43 @@ $ARGUMENTS
 
 ```bash
 uv run python3 -c "
+import json
 from pathlib import Path
 from youtube_automation.utils.suno_downloaded_workflow_state import read_pattern_count, expected_download_count
 from youtube_automation.utils.suno_downloaded_archive import count_audio_files
 from youtube_automation.utils.collection_paths import CollectionPaths
 
+def read_expected_file_count(coll_dir):
+    ws_path = CollectionPaths(coll_dir).workflow_state_path
+    if not ws_path.is_file():
+        return None
+    try:
+        data = json.loads(ws_path.read_text(encoding='utf-8'))
+    except (json.JSONDecodeError, OSError):
+        return None
+    planning = data.get('planning')
+    if not isinstance(planning, dict):
+        return None
+    music = planning.get('music')
+    if not isinstance(music, dict):
+        return None
+    expected = music.get('expected_file_count')
+    if isinstance(expected, int) and not isinstance(expected, bool) and expected > 0:
+        return expected
+    return None
+
 coll_dir = Path('.')  # アクティブなコレクションディレクトリで実行
 pattern_count = read_pattern_count(coll_dir)
-expected = expected_download_count(pattern_count)
+explicit_expected = read_expected_file_count(coll_dir)
+expected = expected_download_count(pattern_count, explicit_expected)
 actual = count_audio_files(CollectionPaths(coll_dir).music_dir)
-print(f'pattern_count={pattern_count} expected={expected} actual={actual}')
+print(f'pattern_count={pattern_count} explicit_expected={explicit_expected} expected={expected} actual={actual}')
 "
 ```
 
 - `pattern_count`: `20-documentation/suno-prompts.json` の entry 数
-- `expected`（期待曲数）: `pattern_count × 2`。Suno は 1 Generate = 2 clip を生成するため、インスト / ボーカルいずれのモードでも共通の算式（ボーカルモードの 1 曲 1 winner 採用は Step 4.5 の後段処理であり、ダウンロード完了判定には影響しない）
+- `explicit_expected`: `workflow-state.json::planning.music.expected_file_count` に保存された full playlist download の期待ファイル数
+- `expected`（期待曲数）: `expected_download_count(pattern_count, explicit_expected)`。通常は `pattern_count × 2` だが、`expected_file_count` が保存されている場合は大きい方を使う。Suno は 1 Generate = 2 clip を生成するため、インスト / ボーカルいずれのモードでも共通の算式（ボーカルモードの 1 曲 1 winner 採用は Step 4.5 の後段処理であり、ダウンロード完了判定には影響しない）
 - `actual`（実ファイル数）: `02-Individual-music/` 内の `.mp3` / `.m4a` / `.wav` ファイル数
 
 判定:
@@ -179,7 +201,7 @@ print(f'pattern_count={pattern_count} expected={expected} actual={actual}')
 - **`0 < actual < expected`**: 部分ダウンロードとして扱う。`assets.music_downloaded` が `true` であっても揃っているとはみなさない。不足曲数（`expected - actual`）を提示し、「`/suno-helper` を再実行して不足分を DL するか、Suno UI から手動で不足曲をダウンロードして `02-Individual-music/` に配置してください」を案内して停止
 - **`actual >= expected`**: チェック OK として Step 2 へ進む
 
-`pattern_count` が `None`（`suno-prompts.json` が存在しない）の場合は期待曲数が算出不能なため本チェックをスキップし、以降の既存フローに委ねる。
+`pattern_count` が `None`（`suno-prompts.json` が存在しない）かつ `expected_file_count` も未保存の場合は期待曲数が算出不能なため本チェックをスキップし、以降の既存フローに委ねる。
 
 ### Step 2: WebFetch でプレイリスト情報を取得 (DEPRECATED -- fallback only)
 
